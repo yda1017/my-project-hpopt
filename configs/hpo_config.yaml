@@ -1,0 +1,359 @@
+# ==========================================
+# HPO Configuration
+# ==========================================
+
+llm:
+  provider: openwebui
+  base_url: "http://host.docker.internal:3000"
+  model: "qwen3:latest"
+  temperature: 0.2
+
+optimization:
+  iterations: 1
+  max_proposal_retries: 10
+
+  objectives:
+    - metric: best_val_mAP
+      direction: maximize
+      priority: 1
+
+    - metric: best_val_loss
+      direction: minimize
+      priority: 2
+
+# ==========================================
+# Search Space
+# ==========================================
+search_space:
+
+  # --- Training ---
+
+  max_epochs:
+    enabled: true
+    type: categorical
+    values: [40, 60, 80, 100]
+    description: "Maximum training epochs"
+
+  batch_size:
+    enabled: true
+    type: categorical
+    values: [16, 32, 64]
+    description: "Training batch size"
+
+  # --- Optimizer ---
+
+  optimizer_type:
+    enabled: true
+    type: categorical
+    values: [SGD, Adam, AdamW]
+    description: "Optimizer type"
+
+  learning_rate:
+    enabled: true
+    type: float
+    strategy: log_uniform
+    min: 0.00001
+    max: 0.01
+    description: "Optimizer learning rate"
+
+  weight_decay:
+    enabled: true
+    type: float
+    strategy: log_uniform
+    min: 0.00001
+    max: 0.001
+    description: "Weight decay"
+
+  momentum:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.85
+    max: 0.99
+    condition:
+      optimizer_type: SGD
+    description: "SGD momentum"
+
+  # --- Loss ---
+
+  loss_type:
+    enabled: true
+    type: categorical
+    values:
+      - CrossEntropyLoss
+      - LabelSmoothLoss
+      - FocalLoss
+      - AsymmetricLoss
+    description: "Classification loss type"
+
+  loss_weight:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.5
+    max: 2.0
+    description: "Loss weight"
+
+  label_smooth_val:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.01
+    max: 0.2
+    condition:
+      loss_type: LabelSmoothLoss
+    description: "Label smoothing value"
+
+  focal_gamma:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 1.0
+    max: 3.0
+    condition:
+      loss_type: FocalLoss
+    description: "Focal loss gamma"
+
+  focal_alpha:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.1
+    max: 0.5
+    condition:
+      loss_type: FocalLoss
+    description: "Focal loss alpha"
+
+  asymmetric_gamma_pos:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.0
+    max: 1.0
+    condition:
+      loss_type: AsymmetricLoss
+    description: "Asymmetric loss positive gamma"
+
+  asymmetric_gamma_neg:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 2.0
+    max: 6.0
+    condition:
+      loss_type: AsymmetricLoss
+    description: "Asymmetric loss negative gamma"
+
+  asymmetric_clip:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.0
+    max: 0.1
+    condition:
+      loss_type: AsymmetricLoss
+    description: "Asymmetric loss clipping value"
+
+  # --- Data Augmentation ---
+
+  # データ拡張手法のON/OFF
+  augmentation_random_resized_crop:
+    enabled: true
+    type: categorical
+    values: [true, false]
+    description: "Enable RandomResizedCrop"
+
+  augmentation_random_flip:
+    enabled: true
+    type: categorical
+    values: [true, false]
+    description: "Enable RandomFlip"
+
+  augmentation_color_jitter:
+    enabled: true
+    type: categorical
+    values: [true, false]
+    description: "Enable ColorJitter"
+
+  augmentation_random_erasing:
+    enabled: true
+    type: categorical
+    values: [true, false]
+    description: "Enable RandomErasing"
+
+  augmentation_rand_augment:
+    enabled: true
+    type: categorical
+    values: [true, false]
+    description: "Enable RandAugment"
+
+  # 各手法のパラメータ
+  crop_ratio_min:
+    enabled: true
+    type: categorical
+    values: [0.5, 0.7, 0.8]
+    condition:
+      augmentation_random_resized_crop: true
+    description: "Minimum crop ratio for RandomResizedCrop"
+
+  flip_prob:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.1
+    max: 0.5
+    condition:
+      augmentation_random_flip: true
+    description: "RandomFlip probability"
+
+  color_jitter_prob:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.1
+    max: 0.8
+    condition:
+      augmentation_color_jitter: true
+    description: "ColorJitter application probability"
+
+  color_jitter_strength:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.05
+    max: 0.3
+    condition:
+      augmentation_color_jitter: true
+    description: "ColorJitter strength"
+
+  erase_prob:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.1
+    max: 0.5
+    condition:
+      augmentation_random_erasing: true
+    description: "RandomErasing probability"
+
+  erase_ratio:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.02
+    max: 0.2
+    condition:
+      augmentation_random_erasing: true
+    description: "RandomErasing maximum area ratio"
+
+  rand_augment_num_ops:
+    enabled: true
+    type: categorical
+    values: [2, 3]
+    condition:
+      augmentation_rand_augment: true
+    description: "Number of RandAugment operations"
+
+  rand_augment_magnitude:
+    enabled: true
+    type: int
+    strategy: uniform
+    min: 5
+    max: 10
+    condition:
+      augmentation_rand_augment: true
+    description: "RandAugment magnitude level"
+
+  # --- Scheduler ---
+  
+  scheduler_type:
+    enabled: true
+    type: categorical
+    values:
+      - MultiStepLR
+      - StepLR
+      - CosineAnnealingLR
+      - ExponentialLR
+    description: "Learning rate scheduler type"
+
+  scheduler_milestones:
+    enabled: true
+    type: categorical
+    values:
+      - [20, 30]
+      - [30, 45]
+      - [40, 60]
+      - [50, 75]
+    condition:
+      scheduler_type: MultiStepLR
+    description: "Epochs at which the learning rate is decayed"
+
+  scheduler_multistep_gamma:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.1
+    max: 0.5
+    condition:
+      scheduler_type: MultiStepLR
+    description: "MultiStepLR decay factor"
+
+  scheduler_step_size:
+    enabled: true
+    type: categorical
+    values: [10, 20, 30, 40]
+    condition:
+      scheduler_type: StepLR
+    description: "StepLR decay interval in epochs"
+
+  scheduler_step_gamma:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.1
+    max: 0.5
+    condition:
+      scheduler_type: StepLR
+    description: "StepLR decay factor"
+
+  scheduler_t_max:
+    enabled: true
+    type: categorical
+    values: [40, 60, 80, 100]
+    condition:
+      scheduler_type: CosineAnnealingLR
+    description: "CosineAnnealingLR period"
+
+  scheduler_eta_min:
+    enabled: true
+    type: float
+    strategy: log_uniform
+    min: 0.0000001
+    max: 0.0001
+    condition:
+      scheduler_type: CosineAnnealingLR
+    description: "Minimum learning rate for CosineAnnealingLR"
+
+  scheduler_exponential_gamma:
+    enabled: true
+    type: float
+    strategy: uniform
+    min: 0.90
+    max: 0.99
+    condition:
+      scheduler_type: ExponentialLR
+    description: "ExponentialLR decay factor"
+
+# ==========================================
+# Fixed Parameters
+# ==========================================
+fixed_parameters:
+  seed: 42
+
+# ==========================================
+# Experiment
+# ==========================================
+experiment:
+  runner: "/workspace/tools/experiment_runner.py"
+  experiments_dir: "/workspace/experiments"
+  output_dir: "/workspace/analysis"

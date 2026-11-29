@@ -1,0 +1,7 @@
+analysis/
+archive/
+dataset/
+experiments
+tools/__pycache__/
+
+set_openwebui_myapi_key.bash
