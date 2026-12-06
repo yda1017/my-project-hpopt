@@ -18,7 +18,8 @@ from mmengine.config import Config, ConfigDict
 WORKSPACE_DIR = Path('/workspace')
 MMPRETRAIN_DIR = Path('/mmpretrain')
 
-BASE_CONFIG = WORKSPACE_DIR / 'myconfigs/resnet18_voc2007_multilabel.py'
+# BASE_CONFIG = WORKSPACE_DIR / 'myconfigs/resnet18_voc2007_multilabel.py'
+BASE_CONFIG = WORKSPACE_DIR / 'myconfigs/resnet101-csra_1xb16_voc07-448px.py'
 EXPERIMENTS_DIR = WORKSPACE_DIR / 'experiments'
 TRAIN_SCRIPT = MMPRETRAIN_DIR / 'tools/train.py'
 
@@ -139,20 +140,44 @@ def validate_args(args):
         ]
     }
 
+    # for augmentation_name, parameters in augmentation_params.items():
+    #     enabled = getattr(args, augmentation_name)
+
+    #     if enabled and any(value is None for value in parameters):
+    #         raise ValueError(
+    #             f'{augmentation_name} is enabled, '
+    #             'but required parameters are missing.'
+    #         )
+
+    #     if not enabled and any(value is not None for value in parameters):
+    #         raise ValueError(
+    #             f'{augmentation_name} is disabled, '
+    #             'but its parameters were specified.'
+    #         )
+
     for augmentation_name, parameters in augmentation_params.items():
         enabled = getattr(args, augmentation_name)
 
-        if enabled and any(value is None for value in parameters):
-            raise ValueError(
-                f'{augmentation_name} is enabled, '
-                'but required parameters are missing.'
-            )
+        if enabled is True:
+            if any(value is None for value in parameters):
+                raise ValueError(
+                    f'{augmentation_name} is enabled, '
+                    'but required parameters are missing.'
+                )
 
-        if not enabled and any(value is not None for value in parameters):
-            raise ValueError(
-                f'{augmentation_name} is disabled, '
-                'but its parameters were specified.'
-            )
+        elif enabled is False:
+            if any(value is not None for value in parameters):
+                raise ValueError(
+                    f'{augmentation_name} is disabled, '
+                    'but its parameters were specified.'
+                )
+
+        elif enabled is None:
+            if any(value is not None for value in parameters):
+                raise ValueError(
+                    f'{augmentation_name} is not configured for HPO, '
+                    'but its parameters were specified.'
+                )
 
     if args.crop_ratio_min is not None:
         if not 0.0 < args.crop_ratio_min <= 1.0:
@@ -239,10 +264,21 @@ def validate_args(args):
         }
 
         required_params = {
-            'MultiStepLR': {'scheduler_milestones'},
-            'StepLR': {'scheduler_step_size'},
-            'CosineAnnealingLR': set(),
-            'ExponentialLR': set()
+            'MultiStepLR': {
+                'scheduler_milestones',
+                'scheduler_gamma',
+            },
+            'StepLR': {
+                'scheduler_step_size',
+                'scheduler_gamma',
+            },
+            'CosineAnnealingLR': {
+                'scheduler_t_max',
+                'scheduler_eta_min',
+            },
+            'ExponentialLR': {
+                'scheduler_gamma',
+            },
         }
 
         active_params = {
@@ -303,6 +339,32 @@ def validate_args(args):
             raise ValueError(
                 'scheduler_eta_min must be >= 0.'
             )
+    
+    if args.max_epochs is not None:
+
+        if args.scheduler_milestones is not None:
+            if any(
+                value >= args.max_epochs
+                for value in args.scheduler_milestones
+            ):
+                raise ValueError(
+                    'All scheduler_milestones must be '
+                    'less than max_epochs.'
+                )
+
+        if args.scheduler_step_size is not None:
+            if args.scheduler_step_size >= args.max_epochs:
+                raise ValueError(
+                    'scheduler_step_size must be '
+                    'less than max_epochs.'
+                )
+
+        if args.scheduler_t_max is not None:
+            if args.scheduler_t_max > args.max_epochs:
+                raise ValueError(
+                    'scheduler_t_max must be '
+                    'less than or equal to max_epochs.'
+                )
 
 
 # --------------------------------------------------
@@ -310,119 +372,62 @@ def validate_args(args):
 # --------------------------------------------------
 
 def update_scheduler(cfg, args):
-    """Generate scheduler configuration."""
+    """Replace decay scheduler while preserving warmup schedulers."""
 
     if args.scheduler_type is None:
-        # Preserve the base scheduler when no type is specified.
-        if args.max_epochs is not None:
-            schedulers = cfg.param_scheduler
-
-            if isinstance(schedulers, dict):
-                schedulers = [schedulers]
-
-            for scheduler in schedulers:
-                if scheduler.type != 'MultiStepLR':
-                    continue
-
-                if not scheduler.get('by_epoch', True):
-                    continue
-
-                milestones = sorted(set([
-                    int(args.max_epochs * 0.5),
-                    int(args.max_epochs * 0.75)
-                ]))
-
-                scheduler.milestones = [
-                    value for value in milestones
-                    if 0 < value < args.max_epochs
-                ]
-
         return
+
+    existing_schedulers = copy.deepcopy(
+        list(cfg.param_scheduler)
+    )
+
+    preserved_schedulers = [
+        scheduler
+        for scheduler in existing_schedulers
+        if scheduler.get('type') == 'LinearLR'
+    ]
 
     scheduler_type = args.scheduler_type
 
     if scheduler_type == 'MultiStepLR':
-        milestones = args.scheduler_milestones
-
-        if args.max_epochs is not None:
-            if any(value >= args.max_epochs for value in milestones):
-                raise ValueError(
-                    'All milestones must be smaller than max_epochs.'
-                )
-
-        scheduler_cfg = {
+        scheduler_cfg = ConfigDict({
             'type': 'MultiStepLR',
             'by_epoch': True,
-            'milestones': sorted(milestones),
-            'gamma': (
-                args.scheduler_gamma
-                if args.scheduler_gamma is not None
-                else 0.1
-            )
-        }
+            'milestones': args.scheduler_milestones,
+            'gamma': args.scheduler_gamma
+        })
 
     elif scheduler_type == 'StepLR':
-        step_size = args.scheduler_step_size
-
-        if args.max_epochs is not None and step_size >= args.max_epochs:
-            raise ValueError(
-                'scheduler_step_size must be smaller than max_epochs.'
-            )
-
-        scheduler_cfg = {
+        scheduler_cfg = ConfigDict({
             'type': 'StepLR',
             'by_epoch': True,
-            'step_size': step_size,
-            'gamma': (
-                args.scheduler_gamma
-                if args.scheduler_gamma is not None
-                else 0.1
-            )
-        }
+            'step_size': args.scheduler_step_size,
+            'gamma': args.scheduler_gamma
+        })
 
     elif scheduler_type == 'CosineAnnealingLR':
-        t_max = (
-            args.scheduler_t_max
-            if args.scheduler_t_max is not None
-            else args.max_epochs
-        )
-
-        if t_max is None:
-            t_max = cfg.train_cfg.max_epochs
-
-        if args.max_epochs is not None and t_max > args.max_epochs:
-            raise ValueError(
-                'scheduler_t_max must be <= max_epochs.'
-            )
-
-        scheduler_cfg = {
+        scheduler_cfg = ConfigDict({
             'type': 'CosineAnnealingLR',
             'by_epoch': True,
-            'T_max': t_max,
-            'eta_min': (
-                args.scheduler_eta_min
-                if args.scheduler_eta_min is not None
-                else 0.0
-            )
-        }
+            'T_max': args.scheduler_t_max,
+            'eta_min': args.scheduler_eta_min
+        })
 
     elif scheduler_type == 'ExponentialLR':
-        scheduler_cfg = {
+        scheduler_cfg = ConfigDict({
             'type': 'ExponentialLR',
             'by_epoch': True,
-            'gamma': (
-                args.scheduler_gamma
-                if args.scheduler_gamma is not None
-                else 0.95
-            )
-        }
+            'gamma': args.scheduler_gamma
+        })
 
     else:
         raise ValueError(
             f'Unsupported scheduler type: {scheduler_type}'
         )
 
-    cfg.param_scheduler = [scheduler_cfg]
+    cfg.param_scheduler = (
+        preserved_schedulers + [scheduler_cfg]
+    )
 
 
 # --------------------------------------------------
@@ -430,185 +435,260 @@ def update_scheduler(cfg, args):
 # --------------------------------------------------
 
 def generate_optimizer_config(cfg, args):
-    """Generate optimizer configuration."""
+    """Update only explicitly specified optimizer parameters."""
 
-    original_cfg = copy.deepcopy(dict(cfg.optim_wrapper.optimizer))
-
-    optimizer_type = args.optimizer_type or original_cfg['type']
-
-    learning_rate = (
-        args.learning_rate
-        if args.learning_rate is not None
-        else original_cfg.get('lr', 0.01)
+    optimizer_cfg = copy.deepcopy(
+        dict(cfg.optim_wrapper.optimizer)
     )
 
-    weight_decay = (
-        args.weight_decay
-        if args.weight_decay is not None
-        else original_cfg.get('weight_decay', 0.0)
+    if args.optimizer_type is not None:
+        optimizer_cfg['type'] = args.optimizer_type
+
+    if optimizer_cfg['type'] == 'SGD':
+        if args.momentum is not None:
+            optimizer_cfg['momentum'] = args.momentum
+    else:
+        optimizer_cfg.pop('momentum', None)
+
+    if args.learning_rate is not None:
+        optimizer_cfg['lr'] = args.learning_rate
+
+    if args.weight_decay is not None:
+        optimizer_cfg['weight_decay'] = args.weight_decay
+
+    cfg.optim_wrapper.optimizer = ConfigDict(
+        optimizer_cfg
     )
-
-    optimizer_cfg = {
-        'type': optimizer_type,
-        'lr': learning_rate,
-        'weight_decay': weight_decay
-    }
-
-    if optimizer_type == 'SGD':
-        momentum = (
-            args.momentum
-            if args.momentum is not None
-            else original_cfg.get('momentum', 0.9)
-        )
-        optimizer_cfg['momentum'] = momentum
-
-    cfg.optim_wrapper.optimizer = optimizer_cfg
 
 
 def generate_loss_config(cfg, args):
-    """Generate classification loss configuration."""
+    """Update the classification loss configuration."""
 
-    if args.loss_type is None:
-        if args.loss_weight is not None:
-            cfg.model.head.loss.loss_weight = args.loss_weight
-        return
-
-    loss_weight = (
-        args.loss_weight
-        if args.loss_weight is not None
-        else 1.0
+    loss_cfg = copy.deepcopy(
+        dict(cfg.model.head.loss)
     )
 
-    if args.loss_type == 'CrossEntropyLoss':
-        loss_cfg = {
-            'type': 'CrossEntropyLoss',
-            'use_sigmoid': True,
-            'use_soft': False,
-            'reduction': 'mean',
-            'loss_weight': loss_weight
-        }
+    if args.loss_type is not None:
+        loss_cfg['type'] = args.loss_type
 
-    elif args.loss_type == 'LabelSmoothLoss':
-        loss_cfg = {
-            'type': 'LabelSmoothLoss',
-            'label_smooth_val': (
-                args.label_smooth_val
-                if args.label_smooth_val is not None
-                else 0.1
-            ),
-            'num_classes': cfg.model.head.num_classes,
-            'mode': 'multi_label',
-            'use_sigmoid': True,
-            'reduction': 'mean',
-            'loss_weight': loss_weight
-        }
-    
+        # Remove parameters belonging to other loss types.
+        for key in (
+            'label_smooth_val',
+            'gamma',
+            'alpha',
+            'gamma_pos',
+            'gamma_neg',
+            'clip'
+        ):
+            loss_cfg.pop(key, None)
+
+    if args.loss_weight is not None:
+        loss_cfg['loss_weight'] = args.loss_weight
+
+    if args.loss_type == 'LabelSmoothLoss':
+        loss_cfg['mode'] = 'multi_label'
+        loss_cfg['use_sigmoid'] = True
+
+        if args.label_smooth_val is not None:
+            loss_cfg['label_smooth_val'] = args.label_smooth_val
+
     elif args.loss_type == 'FocalLoss':
-        loss_cfg = {
-            'type': 'FocalLoss',
-            'gamma': (
-                args.focal_gamma
-                if args.focal_gamma is not None
-                else 2.0
-            ),
-            'alpha': (
-                args.focal_alpha
-                if args.focal_alpha is not None
-                else 0.25
-            ),
-            'reduction': 'mean',
-            'loss_weight': loss_weight
-        }
+        # FocalLoss does not accept use_sigmoid.
+        loss_cfg.pop('use_sigmoid', None)
+
+        if args.focal_gamma is not None:
+            loss_cfg['gamma'] = args.focal_gamma
+
+        if args.focal_alpha is not None:
+            loss_cfg['alpha'] = args.focal_alpha
 
     elif args.loss_type == 'AsymmetricLoss':
-        loss_cfg = {
-            'type': 'AsymmetricLoss',
-            'gamma_pos': (
-                args.asymmetric_gamma_pos
-                if args.asymmetric_gamma_pos is not None
-                else 0.0
-            ),
-            'gamma_neg': (
-                args.asymmetric_gamma_neg
-                if args.asymmetric_gamma_neg is not None
-                else 4.0
-            ),
-            'clip': (
-                args.asymmetric_clip
-                if args.asymmetric_clip is not None
-                else 0.05
-            ),
-            'reduction': 'mean',
-            'loss_weight': loss_weight,
-            'use_sigmoid': True
-        }
+        loss_cfg['use_sigmoid'] = True
 
-    else:
-        raise ValueError(f'Unsupported loss type: {args.loss_type}')
+        if args.asymmetric_gamma_pos is not None:
+            loss_cfg['gamma_pos'] = args.asymmetric_gamma_pos
 
-    cfg.model.head.loss = loss_cfg
+        if args.asymmetric_gamma_neg is not None:
+            loss_cfg['gamma_neg'] = args.asymmetric_gamma_neg
+
+        if args.asymmetric_clip is not None:
+            loss_cfg['clip'] = args.asymmetric_clip
+
+    cfg.model.head.loss = ConfigDict(loss_cfg)
 
 # --------------------------------------------------
 # Data augmentation configuration
 # --------------------------------------------------
 
+
 def generate_augmentation_config(cfg, args):
     """Generate the training augmentation pipeline from HPO parameters."""
 
+    augmentation_args = [
+        args.augmentation_random_resized_crop,
+        args.augmentation_random_flip,
+        args.augmentation_color_jitter,
+        args.augmentation_random_erasing,
+        args.augmentation_rand_augment,
+        args.crop_ratio_min,
+        args.flip_prob,
+        args.color_jitter_prob,
+        args.color_jitter_strength,
+        args.erase_prob,
+        args.erase_ratio,
+        args.rand_augment_num_ops,
+        args.rand_augment_magnitude,
+    ]
+
+    if all(value is None for value in augmentation_args):
+        return
+    
     pipeline = copy.deepcopy(
         cfg.train_dataloader.dataset.pipeline
     )
 
-    # Find required pipeline positions
-    resize_index = next(
-        (
+    def find_transform_indices(transform_type):
+        return [
             i for i, transform in enumerate(pipeline)
-            if transform.type == 'Resize'
-        ),
-        None
-    )
+            if transform.get('type') == transform_type
+        ]
 
-    pack_index = next(
-        (
-            i for i, transform in enumerate(pipeline)
-            if transform.type == 'PackInputs'
-        ),
-        None
-    )
+    def remove_transforms(transform_type):
+        nonlocal pipeline
+        pipeline = [
+            transform for transform in pipeline
+            if transform.get('type') != transform_type
+        ]
 
-    if resize_index is None:
-        raise ValueError('Resize was not found in train pipeline.')
+    def update_or_insert(transform_type, transform_cfg):
+        """Update existing transform or insert before PackInputs."""
 
-    if pack_index is None:
-        raise ValueError('PackInputs was not found in train pipeline.')
+        indices = find_transform_indices(transform_type)
 
-    # RandomResizedCrop replaces the standard Resize
-    if args.augmentation_random_resized_crop:
-        pipeline[resize_index] = ConfigDict({
-            'type': 'RandomResizedCrop',
-            'scale': 224,
-            'crop_ratio_range': (
-                args.crop_ratio_min,
-                1.0
+        if len(indices) > 1:
+            raise ValueError(
+                f'Multiple {transform_type} transforms found.'
             )
-        })
 
-    # Insert other augmentations before PackInputs
-    additions = []
+        if indices:
+            # Preserve existing position and unspecified attributes
+            index = indices[0]
+            updated = copy.deepcopy(pipeline[index])
+            updated.update(transform_cfg)
+            pipeline[index] = ConfigDict(updated)
+        else:
+            pack_indices = find_transform_indices('PackInputs')
 
+            if len(pack_indices) != 1:
+                raise ValueError(
+                    'Exactly one PackInputs transform is required.'
+                )
+
+            pipeline.insert(
+                pack_indices[0],
+                ConfigDict(transform_cfg)
+            )
+
+    # --------------------------------------------------
+    # RandomResizedCrop
+    # --------------------------------------------------
+
+    if args.augmentation_random_resized_crop is True:
+
+        geometry_indices = [
+            i for i, transform in enumerate(pipeline)
+            if transform.get('type') in {
+                'Resize',
+                'RandomResizedCrop'
+            }
+        ]
+
+        if len(geometry_indices) != 1:
+            raise ValueError(
+                'Exactly one Resize or RandomResizedCrop '
+                'is required.'
+            )
+
+        index = geometry_indices[0]
+        original = pipeline[index]
+
+        if original.get('scale') is None:
+            raise ValueError(
+                'Original geometry transform has no scale.'
+            )
+
+        geometry_cfg = copy.deepcopy(original)
+        geometry_cfg['type'] = 'RandomResizedCrop'
+        geometry_cfg['crop_ratio_range'] = (
+            args.crop_ratio_min,
+            1.0
+        )
+
+        pipeline[index] = ConfigDict(geometry_cfg)
+
+    elif args.augmentation_random_resized_crop is False:
+
+        geometry_indices = [
+            i for i, transform in enumerate(pipeline)
+            if transform.get('type') in {
+                'Resize',
+                'RandomResizedCrop'
+            }
+        ]
+
+        if len(geometry_indices) != 1:
+            raise ValueError(
+                'Exactly one Resize or RandomResizedCrop '
+                'is required.'
+            )
+
+        index = geometry_indices[0]
+        original = pipeline[index]
+
+        if original.get('scale') is None:
+            raise ValueError(
+                'Original geometry transform has no scale.'
+            )
+
+        resize_cfg = {
+            'type': 'Resize',
+            'scale': original['scale']
+        }
+
+        for key in ('interpolation', 'backend', 'keep_ratio'):
+            if key in original:
+                resize_cfg[key] = original[key]
+
+        pipeline[index] = ConfigDict(resize_cfg)
+
+    # None: preserve the existing geometry transform
+
+    # --------------------------------------------------
     # RandomFlip
-    if args.augmentation_random_flip:
-        additions.append(ConfigDict({
-            'type': 'RandomFlip',
-            'prob': args.flip_prob,
-            'direction': 'horizontal'
-        }))
+    # --------------------------------------------------
 
+    if args.augmentation_random_flip is True:
+        update_or_insert(
+            'RandomFlip',
+            {
+                'type': 'RandomFlip',
+                'prob': args.flip_prob,
+                'direction': 'horizontal'
+            }
+        )
+
+    elif args.augmentation_random_flip is False:
+        remove_transforms('RandomFlip')
+
+    # --------------------------------------------------
     # ColorJitter
-    if args.augmentation_color_jitter:
+    # --------------------------------------------------
+
+    if args.augmentation_color_jitter is True:
+
         strength = args.color_jitter_strength
 
-        additions.append(ConfigDict({
+        color_jitter_cfg = {
             'type': 'RandomApply',
             'prob': args.color_jitter_prob,
             'transforms': [
@@ -620,35 +700,118 @@ def generate_augmentation_config(cfg, args):
                     'hue': 0.0
                 })
             ]
-        }))
+        }
 
+        # Replace an existing HPO-managed ColorJitter RandomApply,
+        # otherwise insert a new one.
+        random_apply_indices = [
+            i for i, transform in enumerate(pipeline)
+            if (
+                transform.get('type') == 'RandomApply'
+                and any(
+                    nested.get('type') == 'ColorJitter'
+                    for nested in transform.get('transforms', [])
+                )
+            )
+        ]
+
+        if len(random_apply_indices) > 1:
+            raise ValueError(
+                'Multiple ColorJitter RandomApply transforms found.'
+            )
+
+        if random_apply_indices:
+            pipeline[random_apply_indices[0]] = ConfigDict(
+                color_jitter_cfg
+            )
+        else:
+            pack_indices = find_transform_indices('PackInputs')
+            if len(pack_indices) != 1:
+                raise ValueError(
+                    'Exactly one PackInputs transform is required.'
+                )
+            pipeline.insert(
+                pack_indices[0],
+                ConfigDict(color_jitter_cfg)
+            )
+
+    elif args.augmentation_color_jitter is False:
+
+        # Remove only ColorJitter, preserving other RandomApply transforms.
+        updated_pipeline = []
+
+        for transform in pipeline:
+            transform = copy.deepcopy(transform)
+
+            if transform.get('type') == 'RandomApply':
+                nested = transform.get('transforms', [])
+
+                remaining = [
+                    item for item in nested
+                    if item.get('type') != 'ColorJitter'
+                ]
+
+                if len(remaining) != len(nested):
+                    if remaining:
+                        transform['transforms'] = remaining
+                        updated_pipeline.append(transform)
+                    continue
+
+            updated_pipeline.append(transform)
+
+        pipeline = updated_pipeline
+
+    # --------------------------------------------------
     # RandAugment
-    if args.augmentation_rand_augment:
-        additions.append(ConfigDict({
-            'type': 'RandAugment',
-            'policies': 'timm_increasing',
-            'num_policies': args.rand_augment_num_ops,
-            'magnitude_level': args.rand_augment_magnitude
-        }))
+    # --------------------------------------------------
 
+    if args.augmentation_rand_augment is True:
+        update_or_insert(
+            'RandAugment',
+            {
+                'type': 'RandAugment',
+                'policies': 'timm_increasing',
+                'num_policies': args.rand_augment_num_ops,
+                'magnitude_level': args.rand_augment_magnitude
+            }
+        )
+
+    elif args.augmentation_rand_augment is False:
+        remove_transforms('RandAugment')
+
+    # --------------------------------------------------
     # RandomErasing
-    if args.augmentation_random_erasing:
-        additions.append(ConfigDict({
-            'type': 'RandomErasing',
-            'erase_prob': args.erase_prob,
-            'min_area_ratio': 0.02,
-            'max_area_ratio': args.erase_ratio
-        }))
+    # --------------------------------------------------
 
-    # Recalculate PackInputs position after possible replacement
-    pack_index = next(
-        i for i, transform in enumerate(pipeline)
-        if transform.type == 'PackInputs'
-    )
+    if args.augmentation_random_erasing is True:
+        update_or_insert(
+            'RandomErasing',
+            {
+                'type': 'RandomErasing',
+                'erase_prob': args.erase_prob,
+                'min_area_ratio': 0.02,
+                'max_area_ratio': args.erase_ratio
+            }
+        )
 
-    pipeline[pack_index:pack_index] = additions
+    elif args.augmentation_random_erasing is False:
+        remove_transforms('RandomErasing')
+
+    # --------------------------------------------------
+    # Apply pipeline
+    # --------------------------------------------------
+
+    pack_indices = find_transform_indices('PackInputs')
+
+    if len(pack_indices) != 1:
+        raise ValueError(
+            'Exactly one PackInputs transform is required.'
+        )
 
     cfg.train_dataloader.dataset.pipeline = pipeline
+
+    if 'train_pipeline' in cfg:
+        cfg.train_pipeline = copy.deepcopy(pipeline)
 
 
 def generate_config(args, experiment_dir):
@@ -656,39 +819,63 @@ def generate_config(args, experiment_dir):
 
     cfg = Config.fromfile(str(BASE_CONFIG))
 
+    # --------------------------------------------------
     # Optimizer
+    # --------------------------------------------------
+
     generate_optimizer_config(cfg, args)
 
+    # --------------------------------------------------
     # Loss
+    # --------------------------------------------------
+
     generate_loss_config(cfg, args)
 
-    # Training epochs
+    # --------------------------------------------------
+    # Epochs
+    # --------------------------------------------------
+
     if args.max_epochs is not None:
         cfg.train_cfg.max_epochs = args.max_epochs
 
+    # --------------------------------------------------
+    # Scheduler
+    # --------------------------------------------------
+
     update_scheduler(cfg, args)
 
-    # Data Augmentation
+    # --------------------------------------------------
+    # Augmentation
+    # --------------------------------------------------
+
     generate_augmentation_config(cfg, args)
 
-    # Training DataLoader
+    # --------------------------------------------------
+    # Batch size
+    # --------------------------------------------------
+
     if args.batch_size is not None:
         cfg.train_dataloader.batch_size = args.batch_size
 
+    # --------------------------------------------------
     # Random seed
+    # --------------------------------------------------
+
     if args.seed is not None:
-        cfg.randomness = dict(
-            seed=args.seed,
-            deterministic=False
+        randomness = copy.deepcopy(
+            dict(cfg.get('randomness', {}))
         )
 
-    # Experiment output directory
-    work_dir = experiment_dir / 'work_dir'
-    work_dir.mkdir(parents=True, exist_ok=True)
+        randomness['seed'] = args.seed
+        randomness['deterministic'] = False
 
-    cfg.work_dir = str(work_dir)
+        cfg.randomness = ConfigDict(randomness)
 
-    # Save generated config
+    # --------------------------------------------------
+    # Save config
+    # --------------------------------------------------
+    cfg.work_dir = str(experiment_dir)
+    
     config_path = experiment_dir / 'config.py'
     cfg.dump(str(config_path))
 
@@ -961,7 +1148,7 @@ def main():
     # Training
     parser.add_argument('--max-epochs', type=int, default=None)
     parser.add_argument('--batch-size', type=int, default=None)
-    parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--seed', type=int, default=None)
 
     # Loss
     parser.add_argument('--loss-type', type=str,
@@ -1003,27 +1190,32 @@ def main():
     parser.add_argument(
         '--augmentation-random-resized-crop',
         type=parse_bool,
-        default=False
+        # default=False
+        default=None
     )
     parser.add_argument(
         '--augmentation-random-flip',
         type=parse_bool,
-        default=False
+        # default=False
+        default=None
     )
     parser.add_argument(
         '--augmentation-color-jitter',
         type=parse_bool,
-        default=False
+        # default=False
+        default=None
     )
     parser.add_argument(
         '--augmentation-random-erasing',
         type=parse_bool,
-        default=False
+        # default=False
+        default=None
     )
     parser.add_argument(
         '--augmentation-rand-augment',
         type=parse_bool,
-        default=False
+        # default=False
+        default=None
     )
 
     parser.add_argument('--crop-ratio-min', type=float, default=None)

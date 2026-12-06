@@ -831,10 +831,11 @@ def validate_proposal(proposal, config):
             search_space[name]
         )
 
-    # 無効化されたパラメータにはdefaultを使用
-    for name, spec in search_space.items():
-        if not spec["enabled"]:
-            values[name] = spec["default"]
+    # # 無効化されたパラメータにはdefaultを使用
+    # for name, spec in search_space.items():
+    #     if not spec["enabled"]:
+    #         values[name] = spec["default"]
+
 
     # 固定パラメータを追加
     values.update(config["fixed_parameters"])
@@ -1001,6 +1002,13 @@ def run_experiment(proposal, config):
         config["experiment"]["runner"],
     ]
 
+    env = os.environ.copy()
+
+    device_id = config["experiment"].get("device_id")
+
+    if device_id is not None:
+        env["CUDA_VISIBLE_DEVICES"] = str(device_id)
+
     argument_map = {
         "max_epochs": "--max-epochs",
         "optimizer_type": "--optimizer-type",
@@ -1032,13 +1040,22 @@ def run_experiment(proposal, config):
         "rand_augment_magnitude": "--rand-augment-magnitude",
     }
 
+    search_space = config["search_space"]
+    
     # 通常パラメータ
     for name, argument in argument_map.items():
-        if name in proposal:
-            command.extend([
-                argument,
-                str(proposal[name])
-            ])
+        spec = search_space.get(name)
+
+        if name not in proposal:
+            continue
+
+        if spec is not None and not spec["enabled"]:
+            continue
+
+        command.extend([
+            argument,
+            str(proposal[name])
+        ])
 
     # Scheduler
     scheduler_type = proposal.get("scheduler_type")
@@ -1090,6 +1107,7 @@ def run_experiment(proposal, config):
 
     result = subprocess.run(
         command,
+        env=env,
         cwd=str(TOOLS_DIR),
         check=False
     )

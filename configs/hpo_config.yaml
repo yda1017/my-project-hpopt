@@ -1,3 +1,4 @@
+
 # ==========================================
 # HPO Configuration
 # ==========================================
@@ -37,7 +38,7 @@ search_space:
   batch_size:
     enabled: true
     type: categorical
-    values: [16, 32, 64]
+    values: [8, 16, 32]
     description: "Training batch size"
 
   # --- Optimizer ---
@@ -158,108 +159,121 @@ search_space:
 
   # データ拡張手法のON/OFF
   augmentation_random_resized_crop:
-    enabled: true
+    enabled: false
     type: categorical
     values: [true, false]
+    default: false
     description: "Enable RandomResizedCrop"
 
   augmentation_random_flip:
-    enabled: true
+    enabled: false
     type: categorical
     values: [true, false]
+    default: false
     description: "Enable RandomFlip"
 
   augmentation_color_jitter:
-    enabled: true
+    enabled: false
     type: categorical
     values: [true, false]
+    default: false
     description: "Enable ColorJitter"
 
   augmentation_random_erasing:
-    enabled: true
+    enabled: false
     type: categorical
     values: [true, false]
+    default: false
     description: "Enable RandomErasing"
 
   augmentation_rand_augment:
-    enabled: true
+    enabled: false
     type: categorical
     values: [true, false]
+    default: false
     description: "Enable RandAugment"
 
   # 各手法のパラメータ
   crop_ratio_min:
-    enabled: true
+    enabled: false
     type: categorical
     values: [0.5, 0.7, 0.8]
+    default: 0.7
     condition:
       augmentation_random_resized_crop: true
     description: "Minimum crop ratio for RandomResizedCrop"
 
   flip_prob:
-    enabled: true
+    enabled: false
     type: float
     strategy: uniform
     min: 0.1
     max: 0.5
+    default: 0.5
     condition:
       augmentation_random_flip: true
     description: "RandomFlip probability"
 
   color_jitter_prob:
-    enabled: true
+    enabled: false
     type: float
     strategy: uniform
     min: 0.1
     max: 0.8
+    default: 0.5
     condition:
       augmentation_color_jitter: true
     description: "ColorJitter application probability"
 
   color_jitter_strength:
-    enabled: true
+    enabled: false
     type: float
     strategy: uniform
     min: 0.05
     max: 0.3
+    default: 0.15
     condition:
       augmentation_color_jitter: true
     description: "ColorJitter strength"
 
   erase_prob:
-    enabled: true
+    enabled: false
     type: float
     strategy: uniform
     min: 0.1
     max: 0.5
+    default: 0.25
     condition:
       augmentation_random_erasing: true
     description: "RandomErasing probability"
 
   erase_ratio:
-    enabled: true
+    enabled: false
     type: float
     strategy: uniform
     min: 0.02
     max: 0.2
+    default: 0.1
     condition:
       augmentation_random_erasing: true
     description: "RandomErasing maximum area ratio"
 
   rand_augment_num_ops:
-    enabled: true
+    enabled: false
     type: categorical
     values: [2, 3]
+    default: 2
     condition:
       augmentation_rand_augment: true
     description: "Number of RandAugment operations"
 
   rand_augment_magnitude:
-    enabled: true
+    enabled: false
     type: int
     strategy: uniform
     min: 5
     max: 10
+    default: 5
     condition:
       augmentation_rand_augment: true
     description: "RandAugment magnitude level"
@@ -354,6 +368,7 @@ fixed_parameters:
 # Experiment
 # ==========================================
 experiment:
+  device_id: 0
   runner: "/workspace/tools/experiment_runner.py"
   experiments_dir: "/workspace/experiments"
   output_dir: "/workspace/analysis"
